@@ -14,15 +14,13 @@ from .schema import ContractError, encode, key
 BODY_LIMIT = 512 * 1024
 LOOKUP_ROUTE = '/api/book-bench'
 EXPOSURE_ROUTE = '/api/outcomes'
-EXPERIMENT = False
 ROUTES = [
     ('GET', '/healthz', 'open'), ('GET', '/routes', 'open'), ('GET', '/api/status', 'publisher'),
     ('POST', '/api/releases', 'publisher'), ('POST', LOOKUP_ROUTE, 'reader'),
+    ('POST', EXPOSURE_ROUTE, 'reader'),
 ]
-if EXPERIMENT:
-    ROUTES.append(('POST', EXPOSURE_ROUTE, 'reader'))
 ROUTE_MAP = {(method, route): permission for method, route, permission in ROUTES}
-CONFLICTS = {'command_conflict', 'revision_conflict', 'feedback_conflict'}
+CONFLICTS = {'command_conflict', 'revision_conflict', 'feedback_conflict', 'report_conflict'}
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,7 +141,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 result = desk.publish(body)
             else:
                 Gateway.enforce_time(identity, body)
-                result = desk.lookup(body, identity.actor) if path == LOOKUP_ROUTE else desk.feedback(body, identity.actor)
+                if path == LOOKUP_ROUTE:
+                    result = desk.lookup(body, identity.actor)
+                else:
+                    result = desk.record_arrival(body, identity.actor)
             return self.response(200, result)
         except ContractError as error:
             status = 409 if error.code in CONFLICTS else 400

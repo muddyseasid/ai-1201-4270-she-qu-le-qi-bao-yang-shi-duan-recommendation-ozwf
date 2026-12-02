@@ -1,0 +1,127 @@
+{
+  "experiment": "repair-ranking-v1",
+  "ledger_sample": "sample_data/reed_bench_availability.json",
+  "policy_release": {
+    "command": "repair-trial-policy-v1",
+    "expected": 1,
+    "reason": "试跑：按返修表现重排档期，返修记录不足时借用旧排序补位",
+    "operations": {
+      "repair_trial": [
+        {
+          "ref": "repair-ranking-policy",
+          "experiment": "repair-ranking-v1",
+          "starts": 19100,
+          "arm_ratio": 0.5,
+          "min_observed": 10,
+          "min_closed": 1,
+          "closure_weight": 0.6,
+          "return_weight": 0.4,
+          "target_choices": 2
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "kind": "lookup",
+      "name": "control-wo-ctl-1-first",
+      "work_order": "WO-TRIAL-CTL-1"
+    },
+    {
+      "kind": "lookup",
+      "name": "control-wo-trial-001-first",
+      "work_order": "WO-TRIAL-001"
+    },
+    {
+      "kind": "lookup",
+      "name": "control-wo-trial-003-exposed-but-no-arrival",
+      "work_order": "WO-TRIAL-003"
+    },
+    {
+      "kind": "lookup",
+      "name": "treatment-wo-new-1-first-with-borrow-fill",
+      "work_order": "WO-TRIAL-NEW-1"
+    },
+    {
+      "kind": "lookup",
+      "name": "treatment-wo-new-1-reschedule-same-arm",
+      "work_order": "WO-TRIAL-NEW-1",
+      "at": 20010,
+      "facts": {
+        "appointment_at": 20024
+      }
+    },
+    {
+      "kind": "arrival",
+      "name": "ctrl1-arrives-at-legacy-a",
+      "report_id": "ARR-TRIAL-001",
+      "work_order": "WO-TRIAL-CTL-1",
+      "slot_ref": "replacement-a",
+      "arrived_at": 20013
+    },
+    {
+      "kind": "arrival-retry",
+      "name": "ctrl1-same-report-retry",
+      "report_id": "ARR-TRIAL-001",
+      "work_order": "WO-TRIAL-CTL-1",
+      "slot_ref": "replacement-a",
+      "arrived_at": 20013
+    },
+    {
+      "kind": "arrival",
+      "name": "ctrl2-arrives-at-legacy-b",
+      "report_id": "ARR-TRIAL-002",
+      "work_order": "WO-TRIAL-001",
+      "slot_ref": "replacement-b",
+      "arrived_at": 20014
+    },
+    {
+      "kind": "arrival",
+      "name": "new1-arrives-at-native-repair-b",
+      "report_id": "ARR-TRIAL-003",
+      "work_order": "WO-TRIAL-NEW-1",
+      "slot_ref": "replacement-b",
+      "arrived_at": 20030
+    },
+    {
+      "kind": "arrival-retry",
+      "name": "new1-native-report-retry",
+      "report_id": "ARR-TRIAL-003",
+      "work_order": "WO-TRIAL-NEW-1",
+      "slot_ref": "replacement-b",
+      "arrived_at": 20030
+    },
+    {
+      "kind": "arrival",
+      "name": "new1-arrives-at-borrowed-legacy-a",
+      "report_id": "ARR-TRIAL-004",
+      "work_order": "WO-TRIAL-NEW-1",
+      "slot_ref": "replacement-a",
+      "arrived_at": 20034
+    },
+    {
+      "kind": "arrival",
+      "name": "new1-reports-slot-it-never-saw-c",
+      "report_id": "ARR-TRIAL-005",
+      "work_order": "WO-TRIAL-NEW-1",
+      "slot_ref": "replacement-c",
+      "arrived_at": 20035
+    },
+    {
+      "kind": "arrival",
+      "name": "report-for-unknown-work-order",
+      "report_id": "ARR-TRIAL-006",
+      "work_order": "WO-TRIAL-NEVER-SEEN",
+      "slot_ref": "replacement-a",
+      "arrived_at": 20036
+    },
+    {
+      "kind": "arrival-conflict",
+      "name": "same-report-id-different-content-conflicts",
+      "report_id": "ARR-TRIAL-001",
+      "work_order": "WO-TRIAL-CTL-1",
+      "slot_ref": "replacement-b",
+      "arrived_at": 20099
+    }
+  ]
+}

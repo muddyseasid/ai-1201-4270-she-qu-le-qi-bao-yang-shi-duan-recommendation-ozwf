@@ -1,3 +1,5 @@
+import json
+
 from .journal import WorkshopRegister
 from .schema import ContractError, BenchInquiry, WorkshopReview, boolean, checksum, encode, instant, integer, key, text
 
@@ -8,9 +10,16 @@ from .repair_skillband import service as repair_skillband
 from .bench_turnover import service as bench_turnover
 from .capacity_calendar import service as capacity_calendar
 from .appointment_options import service as appointment_options
+from .repair_trial import service as repair_trial
+from .repair_trial.contracts import EXPERIMENT, ArrivalReport, active_policy, assign_arm
+from .repair_trial.readback import summarize as summarize_trial
 
-ORDER = (instrument_terms, bench_slots, booking_feature_map, repair_skillband, bench_turnover, capacity_calendar, appointment_options)
+ORDER = (instrument_terms, bench_slots, booking_feature_map, repair_skillband, bench_turnover,
+         capacity_calendar, appointment_options)
 OPERATORS = {module.STAGE: module for module in ORDER}
+# 试验策略是可发布的配置阶段，但不属于 M1–M7 主排序流水线：查询在七段流水线
+# 交付后，由试验层按工单分组重排/借档并写曝光明细。
+OPERATORS[repair_trial.STAGE] = repair_trial
 LEXICON, INVENTORY, *RULES, DELIVERY = ORDER
 PROTECTED = ()
 
@@ -115,21 +124,100 @@ class BenchDesk:
             frame = WorkshopReview(demand, previous_service=self.journal.remembered(db, demand),
                           withdrawn=self.journal.withdrawal_refs(db))
 
+            trial_context = None
+            if demand.work_order is not None:
+                trial_profile, trial_digest, trial_rows = source.get(repair_trial.STAGE, (0, '', []))
+                frame.bench_profiles[repair_trial.STAGE] = {'version': trial_profile,
+                                                             'digest': trial_digest[:16]}
+                policy = active_policy(trial_rows, demand.at)
+                arm, bucket = assign_arm(demand.work_order, policy.arm_ratio, policy.experiment)
+                # 台账中的首次分组为准：同一工单改期复用原试验组，策略比例变化也不翻组。
+                arm, bucket, created = self.journal.ensure_assignment(
+                    db, demand.work_order, policy.experiment, arm, bucket, policy.ref, demand.at, revision)
+                trial_context = {'policy': policy, 'arm': arm, 'bucket': bucket,
+                                  'assignment_created': created}
+                frame.internal['trial'] = trial_context
+
             for module in ORDER:
                 profile, digest, rows = source.get(module.STAGE, (0, '', []))
                 frame.bench_profiles[module.STAGE] = {'version': profile, 'digest': digest[:16]}
                 if module is INVENTORY:
                     frame.indexed = self.journal.find_refs(db, module.STAGE, profile, frame.instrument_terms)
                 module.evaluate(frame, rows)
+            if trial_context is not None:
+                repair_trial.evaluate(frame, trial_rows)
+            allocation = frame.bench_trace.pop('allocation', None)
             exposure = self.journal.record_lookup(db, demand, revision, frame.bench_trace.get('remember'),
-                                                  len(frame.service_slots), frame.bench_trace.pop('allocation', None))
+                                                  len(frame.service_slots), allocation)
+            decision = frame.internal.get('repair_trial_decision')
+            if decision is not None:
+                self.journal.set_assignment_lookup(db, demand.work_order, exposure)
+                self.journal.insert_slot_exposures(
+                    db, lookup_id=exposure, demand=demand, revision=revision,
+                    experiment=decision['experiment'], arm=decision['arm'],
+                    slots=frame.service_slots)
         for private_field in ('remember',):
             frame.bench_trace.pop(private_field, None)
         return {'revision': revision, 'request': exposure, 'profiles': frame.bench_profiles, 'result': frame.service_slots,
                 'context': frame.bench_trace, 'reasons': dict(sorted(frame.turnaround_issues.items()))}
 
+    def record_arrival(self, raw, actor=None):
+        report = ArrivalReport.parse(raw, actor)
+        digest = checksum(raw)
+        with self.journal.transaction(change=True) as db:
+            previous = self.journal.load_arrival(db, report.report_id)
+            if previous is not None:
+                if previous['digest'] != digest:
+                    raise ContractError('report_conflict',
+                                        f'report {report.report_id} was already filed with different content')
+                return json.loads(previous['receipt']) | {'replayed': True}
+
+            assignment = self.journal.assignment(db, report.work_order)
+            if assignment is None:
+                receipt = {'report_id': report.report_id, 'work_order': report.work_order,
+                           'slot_ref': report.slot_ref, 'accepted': False,
+                           'status': 'rejected_unknown_work_order', 'code': 'unknown_work_order',
+                           'detail': '该工单从未经过保养预约接口，无法对账分组'}
+                self.journal.insert_arrival(
+                    db, report_id=report.report_id, digest=digest, receipt=receipt,
+                    report=report.dump(), experiment=EXPERIMENT, arm=None, role=None,
+                    lookup_id=None, status='rejected_unknown_work_order')
+                return receipt
+
+            exposure = self.journal.latest_exposure(db, report.work_order, report.slot_ref)
+            if exposure is None:
+                receipt = {'report_id': report.report_id, 'work_order': report.work_order,
+                           'slot_ref': report.slot_ref, 'accepted': False,
+                           'status': 'rejected_undisplayed', 'code': 'slot_not_displayed',
+                           'arm': assignment['arm'], 'experiment': assignment['experiment'],
+                           'detail': '回报档期不在该工单实际展示过的档期台账中，不予入账'}
+                self.journal.insert_arrival(
+                    db, report_id=report.report_id, digest=digest, receipt=receipt,
+                    report=report.dump(), experiment=assignment['experiment'],
+                    arm=assignment['arm'], role=None, lookup_id=None,
+                    status='rejected_undisplayed')
+                return receipt
+
+            receipt = {'report_id': report.report_id, 'work_order': report.work_order,
+                       'slot_ref': report.slot_ref, 'accepted': True, 'status': 'accepted',
+                       'arm': assignment['arm'], 'experiment': assignment['experiment'],
+                       'ranking_role': exposure['ranking_role'], 'lookup_id': exposure['lookup_id'],
+                       'arrived_at': report.arrived_at}
+            self.journal.insert_arrival(
+                db, report_id=report.report_id, digest=digest, receipt=receipt,
+                report=report.dump(), experiment=assignment['experiment'],
+                arm=assignment['arm'], role=exposure['ranking_role'],
+                lookup_id=exposure['lookup_id'], status='accepted')
+            return receipt
+
     def feedback(self, raw, actor=None):
-        raise ContractError('unsupported_feedback', 'this workflow does not allocate exposures')
+        # 兼容 /api/outcomes 旧脚手架命名。
+        return self.record_arrival(raw, actor)
+
+    def trial_readback(self, experiment=EXPERIMENT):
+        with self.journal.transaction() as db:
+            ledger = self.journal.trial_ledger(db, experiment)
+        return summarize_trial(ledger, experiment)
 
     def status(self):
         with self.journal.transaction() as db:

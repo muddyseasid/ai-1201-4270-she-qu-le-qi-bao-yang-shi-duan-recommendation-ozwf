@@ -99,10 +99,11 @@ class BenchInquiry:
     limit: int
     repair_facts: dict
     thread: str | None
+    work_order: str | None = None
 
     @classmethod
     def parse(cls, raw, actor=None):
-        unknown = raw.keys() - {'query', 'at', 'actor', 'scope', 'limit', 'facts', 'thread'}
+        unknown = raw.keys() - {'query', 'at', 'actor', 'scope', 'limit', 'facts', 'thread', 'work_order'}
         if unknown:
             raise ContractError('unknown_request_field', min(unknown))
         repair_facts = raw.get('facts', {})
@@ -111,6 +112,7 @@ class BenchInquiry:
         claimed_actor = raw.get('actor', actor or 'operator')
         if actor is not None and claimed_actor != actor:
             raise ContractError('actor_mismatch', 'the request actor is determined by the gateway')
+        work_order = raw.get('work_order')
         return cls(
             text(raw.get('query'), 'query', 480),
             instant(raw.get('at', int(time.time())), 'at'),
@@ -119,6 +121,7 @@ class BenchInquiry:
             integer(raw.get('limit', 5), 'limit', 1, 20),
             validate_request_filters(repair_facts),
             key(raw['thread'], 'thread') if raw.get('thread') is not None else None,
+            key(work_order, 'work_order') if work_order is not None else None,
         )
 
 
